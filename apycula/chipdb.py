@@ -6687,9 +6687,9 @@ def loc2bank(db, row, col):
 
 def fse_wire_delays(db, dev):
     wnames.select_wires(dev)
-    for i in range(33): # A0-D7
+    for i in range(32): # A0-D7
         db.wire_delay[wnames.wirenames[i]] = "LUT_IN"
-    for i in range(33, 40): # F0-F7
+    for i in range(32, 40): # F0-F7
         db.wire_delay[wnames.wirenames[i]] = "LUT_OUT"
     for i in range(40, 48): # Q0-Q7
         db.wire_delay[wnames.wirenames[i]] = "FF_OUT"
