@@ -5306,8 +5306,8 @@ def dat_portmap(dat, dev, device):
                             if w_idx >= 0:
                                 bel.portmap[nam] = wnames.wirenames[w_idx]
                             elif nam == 'FCLK':
-                                # dummy Input, we'll make a special pips for it
-                                bel.portmap[nam] = "FCLK"
+                                # no wire in the tables: the HCLK pips drive FCLKA|B
+                                bel.portmap[nam] = f"FCLK{buf}"
                         # these inputs for IEM window selection
                         bel.portmap['WINSIZE0'] = {'A':"C6", 'B':"C7"}[buf]
                         bel.portmap['WINSIZE1'] = {'A':"D6", 'B':"D7"}[buf]
@@ -5334,8 +5334,8 @@ def dat_portmap(dat, dev, device):
                                         add_node(dev, node_name, "IO_I", row + r_off, col + c_off, node_wire)
                                     bel.portmap[nam] = wire
                                 elif nam == 'FCLK':
-                                    # dummy Input, we'll make a special pips for it
-                                    bel.portmap[nam] = "FCLK"
+                                    # no wire in the tables: the HCLK pips drive FCLKA|B
+                                    bel.portmap[nam] = f"FCLK{buf}"
                             for idx, nam in _iologic_outputs:
                                 w_idx = dat.compat_dict[f'Iologic{buf}Out'][idx]
                                 if w_idx >= 0:
@@ -5369,8 +5369,8 @@ def dat_portmap(dat, dev, device):
                         if w_idx >= 0:
                             bel.portmap[nam] = wnames.wirenames[w_idx]
                         elif nam == 'FCLK':
-                            # dummy Input, we'll make a special pips for it
-                            bel.portmap[nam] = "FCLK"
+                            # no wire in the tables: the HCLK pips drive FCLKA
+                            bel.portmap[nam] = "FCLKA"
                     for idx, nam in _oser16_outputs:
                         w_idx = dat.portmap[f'IologicAOut'][idx] if not is_GW5_family(device) else dat.compat_dict[f'Iologic{buf}Out'][idx]
                         if w_idx >= 0:
@@ -5382,8 +5382,8 @@ def dat_portmap(dat, dev, device):
                         if w_idx >= 0:
                             bel.portmap[nam] = wnames.wirenames[w_idx]
                         elif nam == 'FCLK':
-                            # dummy Input, we'll make a special pips for it
-                            bel.portmap[nam] = "FCLK"
+                            # no wire in the tables: the HCLK pips drive FCLKA
+                            bel.portmap[nam] = "FCLKA"
                     bel.portmap.update(_ides16_fixed_outputs)
                 elif name.startswith('PADD9'):
                     mac = int(name[-2])
