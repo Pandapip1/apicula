@@ -2052,14 +2052,83 @@ def add_hclk_bels(dat, dev, device):
             dev.nodes.setdefault(clkdiv_out_node, ('GLOBAL_CLK', set()))[1].add((tile_row, tile_col, shared_clkdiv_wire))
 
 
-# HCLK outputs that reach the PLL inputs: {device: {side: {PLL input: {HCLK outputs}}}}.
-# These pips have no fuses, nextpnr sets INSEL/FBSEL of the PLL from the HCLK_OUT name.
-# Only connections the IDE uses for CLKDIV2 -> rPLL are listed. GW1N-9C does not route
-# this at all, GW2A-18C feeds its PLLs from HCLK0 of the top and bottom HCLK, not from
-# the HCLKs of the side.
+# HCLK outputs that reach the PLL inputs:
+# {device: {PLL side: {PLL input: {(HCLK side, HCLK output): INSEL value}}}}.
+# The PLL's INSEL attribute selects the source, so each of these pips carries the
+# INSEL fuses of its source. Only connections the IDE uses are listed: on the
+# GW1NZ-1 the rPLL takes the top HCLK (CLKDIV2 -> rPLL, INSEL CLKIN3) and the
+# right HCLK (pad -> rPLL through the HCLK of banks 2/3, INSEL CLKIN4). GW1N-9C
+# does not route this at all, GW2A-18C feeds its PLLs from HCLK0 of the top and
+# bottom HCLK, not from the HCLKs of the side.
 _hclk_to_pll = {
-    'GW1NZ-1': {'T': {'PLL_CLKIN': {'HCLK_OUT1'}}},
+    'GW1NZ-1': {'T': {'PLL_CLKIN': {('T', 'HCLK_OUT1'): 'CLKIN3', ('R', 'HCLK_OUT0'): 'CLKIN4'}}},
 }
+
+def pll_insel_codes(dev):
+    return {code for (attr, _), code in dev.logicinfo['PLL'].items() if attr == attrids.pll_attrids['INSEL']}
+
+def pll_insel_cell(dev, row, col):
+    """ The cell of the PLL at row, col whose PLL table holds the INSEL codes """
+    codes = pll_insel_codes(dev)
+    cols = [col]
+    for step in (1, -1):
+        c = col + step
+        while 0 <= c < dev.cols and dev[row, c].bels.keys() & {'RPLLB'}:
+            cols.append(c)
+            c += step
+    for c in cols:
+        if any(codes & set(key) for key in dev.shortval[dev[row, c].ttyp].get('PLL', {})):
+            return row, c
+    raise Exception(f"No INSEL in the PLL at R{row + 1}C{col + 1}")
+
+def pll_insel_fuses(dev, row, col, val):
+    """ The fuses of the INSEL entries of the PLL table for value val """
+    attrs = set()
+    add_attr_val(dev, 'PLL', attrs, attrids.pll_attrids['INSEL'], attrids.pll_attrvals[val])
+    codes = pll_insel_codes(dev)
+    table = dev.shortval[dev[row, col].ttyp]['PLL']
+    return get_table_fuses(attrs, {key: bits for key, bits in table.items() if codes & {abs(c) for c in key}})
+
+def create_hclk_pll_pips(dev, device, side, row, col, srcs, hclks):
+    """ HCLK -> PLL input pips of the PLL at row, col """
+    if not dev[row, col].bels.keys() & {'RPLLA', 'PLLVR'}:
+        return
+    for dst, dst_srcs in _hclk_to_pll.get(device, {}).get(side, {}).items():
+        ins_row, ins_col = pll_insel_cell(dev, row, col)
+        pips = dev.hclk_pips.setdefault((ins_row, ins_col), {})
+        for (src_side, src), val in dst_srcs.items():
+            if src_side == side:
+                if src not in srcs:
+                    continue
+                hclks[src].add((ins_row, ins_col, src))
+                local = src
+            else:
+                local = f'{src_side}{src}'
+                dev.nodes.setdefault(local, ("HCLK", set()))[1].add((ins_row, ins_col, local))
+            pips.setdefault(dst, {})[local] = pll_insel_fuses(dev, ins_row, ins_col, val)
+
+def create_pll_clkin_mux(dev, row, col, bel):
+    """ The INSEL attribute of a PLL selects what drives its CLKIN: the CLKIN
+    wire of the fabric (CLKIN1), the HCLKs (_hclk_to_pll) or the dedicated pad
+    (create_pll_pad_pips). The mux output is
+    PLL_CLKIN in the cell that holds INSEL, and each source drives it through a
+    pip carrying its INSEL fuses. """
+    ins_row, ins_col = pll_insel_cell(dev, row, col)
+    fabric = bel.portmap['CLKIN']
+    if (ins_row, ins_col) == (row, col):
+        src = fabric
+        bel.portmap['CLKIN'] = 'PLL_CLKIN'
+    else:
+        wires = next((wires for _, wires in dev.nodes.values() if (row, col, fabric) in wires), None)
+        if wires is None:
+            wires = dev.nodes.setdefault(f'X{col}Y{row}/PLLCLKIN1', ("PLL_I", {(row, col, fabric)}))[1]
+        src = next((wire for r, c, wire in wires if (r, c) == (ins_row, ins_col)), f'PLLCLKIN1{fabric}')
+        wires.add((ins_row, ins_col, src))
+        bel.portmap['CLKIN'] = 'PLLCLKIN'
+        dev.nodes.setdefault(f'X{col}Y{row}/PLLCLKIN', ("PLL_I", set()))[1].update(
+            {(row, col, 'PLLCLKIN'), (ins_row, ins_col, 'PLL_CLKIN')})
+    pips = dev.hclk_pips.setdefault((ins_row, ins_col), {})
+    pips.setdefault('PLL_CLKIN', {})[src] = pll_insel_fuses(dev, ins_row, ins_col, 'CLKIN1')
 
 _global_wire_prefixes = {'PCLK', 'TBDHCLK', 'BBDHCLK', 'RBDHCLK', 'LBDHCLK',
                          'TLPLL', 'TRPLL', 'BLPLL', 'BRPLL'}
@@ -2138,18 +2207,7 @@ def fse_create_hclk_nodes(dev, device, fse, dat: Datfile):
                                 pips.setdefault(f'FCLK{dst}', {}).update({src: set()})
                                 if src.startswith('HCLK'):
                                     hclks[src].add((row, col, src))
-                    pll = None
-                    if 'RPLLA' in dev[row, col].bels:
-                        pll = 'RPLLA'
-                    elif 'PLLVR' in dev[row, col].bels:
-                        pll = 'PLLVR'
-                    pll_srcs = _hclk_to_pll.get(device, {}).get(side)
-                    if pll and pll_srcs:
-                        pips = dev.hclk_pips.setdefault((row, col), {})
-                        for dst, dst_srcs in pll_srcs.items():
-                            for src in srcs & dst_srcs:
-                                pips.setdefault(dst, {}).update({src: set()})
-                                hclks[src].add((row, col, src))
+                    create_hclk_pll_pips(dev, device, side, row, col, srcs, hclks)
             else:
                 col = {'L': 0, 'R': dev.cols - 1}[side]
                 for row in range(edge[0], edge[1]):
@@ -2160,18 +2218,7 @@ def fse_create_hclk_nodes(dev, device, fse, dat: Datfile):
                                 pips.setdefault(f'FCLK{dst}', {}).update({src: set()})
                                 if src.startswith('HCLK'):
                                     hclks[src].add((row, col, src))
-                    pll = None
-                    if 'RPLLA' in dev[row, col].bels:
-                        pll = 'RPLLA'
-                    elif 'PLLVR' in dev[row, col].bels:
-                        pll = 'PLLVR'
-                    pll_srcs = _hclk_to_pll.get(device, {}).get(side)
-                    if pll and pll_srcs:
-                        pips = dev.hclk_pips.setdefault((row, col), {})
-                        for dst, dst_srcs in pll_srcs.items():
-                            for src in srcs & dst_srcs:
-                                pips.setdefault(dst, {}).update({src: set()})
-                                hclks[src].add((row, col, src))
+                    create_hclk_pll_pips(dev, device, side, row, col, srcs, hclks)
 
 # ADC in GW5A series are placed in slots AND in the main grid.
 def fse_create_adc(dev, device, fse, dat):
@@ -6485,11 +6532,10 @@ def dat_portmap(dat, dev, device):
                         bel.portmap[nam] = f'rPLL{nam}{wire}'
                         # Himbaechel node
                         dev.nodes.setdefault(f'X{col}Y{row}/rPLL{nam}{wire}', ("PLL_I", {(row, col, f'rPLL{nam}{wire}')}))[1].add((row, col + off, wire))
+                    create_pll_clkin_mux(dev, row, col, bel)
                     # HCLK pips
-                    hclk_pip_dsts = {'PLL_CLKIN', 'PLL_CLKFB'}
-                    for dst in hclk_pip_dsts:
-                        if (row, col) in dev.hclk_pips and dst in dev.hclk_pips[row, col]:
-                            dev.hclk_pips[row, col][bel.portmap[dst[4:]]] = dev.hclk_pips[row, col].pop(dst)
+                    if (row, col) in dev.hclk_pips and 'PLL_CLKFB' in dev.hclk_pips[row, col]:
+                        dev.hclk_pips[row, col][bel.portmap['CLKFB']] = dev.hclk_pips[row, col].pop('PLL_CLKFB')
                 elif name == 'PLLVR':
                     pll_idx = 0
                     if col != 27:
@@ -6519,6 +6565,7 @@ def dat_portmap(dat, dev, device):
                             global_name = f'X{col}Y{row}/PLLVR{nam}{wire}'
                         dev.nodes.setdefault(global_name, ("PLL_O", set()))[1].update({(row, col, f'PLLVR{nam}{wire}'), (row, col, wire)})
                     bel.portmap['CLKIN'] = wnames.wirenames[124];
+                    create_pll_clkin_mux(dev, row, col, bel)
                     reset = wnames.wirenames[dat.portmap[f'SpecPll{pll_idx}Ins'][0 + 2]]
                     # VREN pin is placed in another cell
                     if pll_idx == 0:
@@ -6535,6 +6582,22 @@ def dat_portmap(dat, dev, device):
                     for port, alias in aliases.items():
                         bel.portmap[port] = port
                         #dev.aliases[row, col, port] = alias
+    create_pll_pad_pips(dev)
+
+def create_pll_pad_pips(dev):
+    """ A PLL fed from its dedicated CLKIN_T pad selects it with INSEL CLKIN0:
+    the pad's IOB output reaches PLL_CLKIN through a pip with those fuses. """
+    pads = {f'{rc2tbrl_0(dev, row, col)}{name[-1]}': (row, col, dev[row, col].bels[name].portmap['O'])
+            for row, col in chain(product((0, dev.rows - 1), range(dev.cols)), product(range(dev.rows), (0, dev.cols - 1)))
+            for name in dev[row, col].bels if name.startswith('IOB') and 'O' in dev[row, col].bels[name].portmap}
+    for pad, (pll_row, pll_col, kind, _) in dev.pad_pll.items():
+        if kind != 'CLKIN_T' or not dev[pll_row, pll_col].bels.keys() & {'RPLLA', 'PLLVR'}:
+            continue
+        pad_row, pad_col, wire = pads[pad]
+        ins_row, ins_col = pll_insel_cell(dev, pll_row, pll_col)
+        local = f'PAD_{pad}'
+        dev.nodes.setdefault(local, ("IO_O", set()))[1].update({(pad_row, pad_col, wire), (ins_row, ins_col, local)})
+        dev.hclk_pips.setdefault((ins_row, ins_col), {}).setdefault('PLL_CLKIN', {})[local] = pll_insel_fuses(dev, ins_row, ins_col, 'CLKIN0')
 
 def tile_bitmap_holes(dev, bitmap, calc_size_func, empty = False):
     """ The GW5AT-60B grid description includes rows with cells of varying
