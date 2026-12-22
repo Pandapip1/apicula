@@ -2665,9 +2665,6 @@ class Device:
         if val == 'TRUE':
             self.chipdb.get_pll_attr_val(AttrVal('BYPCKDIV', 'BYPASS'), av)
 
-        val = cell_parms.get('INSEL', 'CLKIN1')
-        self.chipdb.get_pll_attr_val(AttrVal('INSEL', val), av)
-
         # The vendor sets this for a static output divider of 32, except on the GW1N-2.
         if dyn_odiv_sel.upper() != 'TRUE' and odiv == 32 and self.chipdb.device_name != 'GW1N-2':
             self.chipdb.get_pll_attr_val(AttrVal('SFTDLY', 1), av)
