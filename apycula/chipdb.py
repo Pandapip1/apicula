@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Dict, List, Optional, Set, Tuple, Union, Any
 from itertools import chain, product
 import re
@@ -245,9 +245,23 @@ class Device:
 try:
     import msgspec
 
+    def _canonical(obj):
+        """The object with its dict entries and set elements in the order of
+        their encoded bytes, so equal databases encode to equal bytes."""
+        if is_dataclass(obj):
+            return {f.name: _canonical(getattr(obj, f.name)) for f in fields(obj)}
+        if isinstance(obj, dict):
+            items = [(_canonical(k), _canonical(v)) for k, v in obj.items()]
+            return dict(sorted(items, key=lambda kv: msgspec.msgpack.encode(kv[0])))
+        if isinstance(obj, (set, frozenset)):
+            return sorted((_canonical(x) for x in obj), key=msgspec.msgpack.encode)
+        if isinstance(obj, (list, tuple)):
+            return type(obj)(_canonical(x) for x in obj)
+        return obj
+
     def save_chipdb(db: Device, path: str) -> None:
         """Save a Device database to a compressed MessagePack file."""
-        data = msgspec.msgpack.encode(db)
+        data = msgspec.msgpack.encode(_canonical(db))
         with lzma.open(path, 'wb', preset=1) as f:
             f.write(data)
 
